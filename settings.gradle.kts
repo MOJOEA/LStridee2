@@ -5,6 +5,8 @@ pluginManagement {
                 includeGroupByRegex("com\\.android.*")
                 includeGroupByRegex("com\\.google.*")
                 includeGroupByRegex("androidx.*")
+                // อนุญาตให้ระบบเข้าถึงและค้นหาปลั๊กอินในเครือของ Google Services ได้
+                includeGroup("com.google.gms")
             }
         }
         mavenCentral()
@@ -24,4 +26,3 @@ dependencyResolutionManagement {
 
 rootProject.name = "LStridee"
 include(":app")
- 

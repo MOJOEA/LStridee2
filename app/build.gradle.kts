@@ -1,15 +1,13 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    // เรียกเปิดใช้งานปลั๊กอินที่ดาวน์โหลดมาจากระบบหลักโดยตรง
+    id("com.google.gms.google-services")
 }
 
 android {
     namespace = "com.example.lstridee"
-    compileSdk {
-        version = release(36) {
-            minorApiLevel = 1
-        }
-    }
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.example.lstridee"
@@ -55,4 +53,16 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    // Firebase Authentication SDK
+    implementation("com.google.firebase:firebase-auth-ktx:23.1.0")
+
+    // Ktor Client สำหรับเชื่อมต่อ API กับ Node.js Backend
+    implementation("io.ktor:ktor-client-core:2.3.12")
+    implementation("io.ktor:ktor-client-cio:2.3.12")
+    implementation("io.ktor:ktor-client-content-negotiation:2.3.12")
+    implementation("io.ktor:ktor-serialization-kotlinx-json:2.3.12")
+
+    // รองรับการจัดการ state และจัดการ Lifecycle ใน Compose
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
 }
