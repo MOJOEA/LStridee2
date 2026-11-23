@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "265754353985",
+    "project_id": "lsride2",
+    "storage_bucket": "lsride2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:265754353985:android:36bab931d0c9fece6cc1c0",
+        "android_client_info": {
+          "package_name": "com.example.lstridee"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCE3ZwEAWlVl1vjGvYDJ1OS-OHydNaXXsE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
