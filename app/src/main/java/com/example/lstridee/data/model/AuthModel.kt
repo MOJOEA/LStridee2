@@ -2,6 +2,13 @@ package com.example.lstridee.data.model
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class NetworkRegisterRequest(
+    val name: String,
+    val gender: String,
+    val email: String,
+    val password: String,
+)
+@Serializable
 data class NetworkLoginRequest(
     val email: String,
     val password: String,
