@@ -1,3 +1,4 @@
+
 package com.example.lstridee.ui.screens.auth
 
 import android.Manifest
@@ -26,9 +27,8 @@ import com.example.lstridee.data.model.NetworkLoginResponse
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.messaging.FirebaseMessaging
-import retrofit2.Call
-import retrofit2.Callback
-import retrofit2.Response
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 // ฟังก์ชัน: ขอสิทธิ์แจ้งเตือน
 private fun requestNotificationPermission(
@@ -37,13 +37,22 @@ private fun requestNotificationPermission(
     onComplete: () -> Unit
 ) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) onComplete()
-        else launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
-    } else onComplete()
+        if (ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            onComplete()
+        } else {
+            launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    } else {
+        onComplete()
+    }
 }
 
 // ฟังก์ชัน: เข้าสู่ระบบผ่าน API และ Firebase
-private fun performLogin(
+private suspend fun performLogin(
     username: String,
     password: String,
     tokenManager: SecureTokenManager,
@@ -54,58 +63,62 @@ private fun performLogin(
     onLoading(true)
     onMessage("กำลังดึง FCM Token...")
 
-    FirebaseMessaging.getInstance().token
-        .addOnSuccessListener { fcmToken ->
-            val requestBody = NetworkLoginRequest(username.trim(), password, fcmToken)
-            SecureRetrofitClient.authPublicApi.login(requestBody)
-                .enqueue(object : Callback<NetworkLoginResponse> {
-                    override fun onResponse(
-                        call: Call<NetworkLoginResponse>,
-                        response: Response<NetworkLoginResponse>
-                    ) {
-                        val data = response.body()?.data
+    try {
+        // ดึง FCM Token
+        val fcmToken = FirebaseMessaging.getInstance().token.await()
 
-                        if (!response.isSuccessful || response.body()?.success != true || data == null) {
-                            onLoading(false)
-                            onMessage("Login ล้มเหลว (ข้อมูลไม่ถูกต้อง)")
-                            return
-                        }
+        // สร้าง Request
+        val requestBody = NetworkLoginRequest(
+            username.trim(),
+            password,
+            fcmToken
+        )
 
-                        val user = data.user
-                        val customToken = data.customtoken
+        // เรียก Login API
+        onMessage("กำลังเข้าสู่ระบบ...")
 
-                        if (user == null || customToken.isNullOrEmpty()) {
-                            onLoading(false)
-                            onMessage("ข้อมูล Login ไม่ครบถ้วน")
-                            return
-                        }
+        val response = SecureRetrofitClient.authPublicApi.login(requestBody)
+        val data = response.body()?.data
 
-                        data.accessToken?.let(tokenManager::saveAccessToken)
-                        tokenManager.saveUser(user)
-
-                        Firebase.auth.signInWithCustomToken(customToken)
-                            .addOnCompleteListener { task ->
-                                onLoading(false)
-
-                                if (task.isSuccessful) onSuccess()
-                                else {
-                                    tokenManager.clearToken()
-                                    onMessage("Firebase Auth ล้มเหลว")
-                                }
-                            }
-                    }
-
-                    override fun onFailure(call: Call<NetworkLoginResponse>, t: Throwable) {
-                        onLoading(false)
-                        onMessage("เชื่อมต่อ Server หลังบ้านไม่ได้")
-                    }
-                })
+        if (!response.isSuccessful || data == null) {
+            onMessage("Login ล้มเหลว (ข้อมูลไม่ถูกต้อง)")
+            return
         }
-        .addOnFailureListener {
-            onLoading(false)
-            onMessage("ไม่สามารถดึง FCM Token ได้")
-            Log.e("FCM", "Get Token failed", it)
+
+        val user = data.user
+        val customToken = data.customtoken
+
+        if (user == null || customToken.isNullOrEmpty()) {
+            onMessage("ข้อมูล Login ไม่ครบถ้วน")
+            return
         }
+
+        // บันทึก Access Token และข้อมูล User
+        data.accessToken?.let(tokenManager::saveAccessToken)
+        tokenManager.saveUser(user)
+
+        // Firebase Authentication
+        onMessage("กำลังยืนยันตัวตน Firebase...")
+
+        val task = Firebase.auth.signInWithCustomToken(customToken).await()
+
+        if (task.user != null) {
+            onSuccess()
+        } else {
+            tokenManager.clearToken()
+            onMessage("Firebase Auth ล้มเหลว")
+        }
+
+    } catch (e: Exception) {
+    Log.e("LOGIN", "Login failed: ${e.message}", e)
+
+    onMessage(
+        "Error: ${e.javaClass.simpleName}\n${e.message}"
+            .take(300)
+    )
+} finally {
+        onLoading(false)
+    }
 }
 
 // ฟังก์ชัน: แสดงหน้าเข้าสู่ระบบ
@@ -113,6 +126,8 @@ private fun performLogin(
 fun LoginScreen() {
     val context = LocalContext.current
     val tokenManager = remember { SecureTokenManager(context) }
+    val scope = rememberCoroutineScope()
+
     var username by remember { mutableStateOf("test@example.com") }
     var password by remember { mutableStateOf("12345678") }
     var msg by remember { mutableStateOf("") }
@@ -121,11 +136,16 @@ fun LoginScreen() {
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
-        AppRouter.navigateTo(route = AppRoute.Home, popUpTo = AppRoute.Login)
+        AppRouter.navigateTo(
+            route = AppRoute.Home,
+            popUpTo = AppRoute.Login
+        )
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -154,21 +174,32 @@ fun LoginScreen() {
         Button(
             enabled = !isLoading,
             onClick = {
-                performLogin(
-                    username = username,
-                    password = password,
-                    tokenManager = tokenManager,
-                    onLoading = { isLoading = it },
-                    onMessage = { msg = it },
-                    onSuccess = {
-                        requestNotificationPermission(context, permissionLauncher) {
-                            AppRouter.navigateTo(route = AppRoute.Home, popUpTo = AppRoute.Login)
+                scope.launch {
+                    performLogin(
+                        username = username,
+                        password = password,
+                        tokenManager = tokenManager,
+                        onLoading = { isLoading = it },
+                        onMessage = { msg = it },
+                        onSuccess = {
+                            requestNotificationPermission(
+                                context,
+                                permissionLauncher
+                            ) {
+                                AppRouter.navigateTo(
+                                    route = AppRoute.Home,
+                                    popUpTo = AppRoute.Login
+                                )
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         ) {
-            Text(if (isLoading) "กำลังเข้าสู่ระบบ..." else "ยิง API Login")
+            Text(
+                if (isLoading) "กำลังเข้าสู่ระบบ..."
+                else "ยิง API Login"
+            )
         }
     }
 }
