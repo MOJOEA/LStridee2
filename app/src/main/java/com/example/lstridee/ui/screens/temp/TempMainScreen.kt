@@ -35,6 +35,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.example.lstridee.AppRouter
@@ -52,6 +53,7 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
 private const val API_BASE_URL = "http://10.0.2.2:3000"
+private const val PLAN_HEADER_IMAGE_URL = "/uploads/exercises/3_4_Sit-Up/0.jpg"
 
 private enum class PlanTab(val label: String, val query: String) {
     Mine("My Plan", "?me=true"),
@@ -149,6 +151,7 @@ fun TempMainScreen() {
 
     var createPage by remember { mutableStateOf(false) }
     var planName by remember { mutableStateOf("My Workout Plan") }
+    var planDescription by remember { mutableStateOf("") }
     var templateId by remember { mutableStateOf<String?>(null) }
     var searchText by remember { mutableStateOf("") }
     var exerciseFilters by remember { mutableStateOf(emptyMap<String, String>()) }
@@ -225,17 +228,34 @@ fun TempMainScreen() {
                 ) {
                     Button(
                         onClick = {
-                            createPage = false
-                            tab = PlanTab.Mine
-                            planRetry++
-                            planName = "My Workout Plan"
-                            templateId = null
-                            searchText = ""
-                            exerciseFilters = emptyMap()
-                            addedExerciseIds = emptySet()
-                            addedDetails = emptyMap()
-                            draftSettings = emptyMap()
-                            addError = null
+                            scope.launch {
+                                try {
+                                    val id = templateId
+                                    if (id != null && openedPlan == null) {
+                                        val token = tokenManager.getAccessToken() ?: throw IllegalStateException("Please log in to save this plan.")
+                                        withContext(Dispatchers.IO) {
+                                            updateWorkoutPlan(
+                                                PlanRow(id, planName.trim(), addedExerciseIds.size, null, null, planDescription.trim(), "PUBLIC"),
+                                                token
+                                            )
+                                        }
+                                    }
+                                    createPage = false
+                                    tab = PlanTab.Mine
+                                    planRetry++
+                                    templateId = null
+                                    searchText = ""
+                                    exerciseFilters = emptyMap()
+                                    addedExerciseIds = emptySet()
+                                    addedDetails = emptyMap()
+                                    draftSettings = emptyMap()
+                                    addError = null
+                                    if (openedPlan != null) planDetailRetry++
+                                    else { planName = "My Workout Plan"; planDescription = "" }
+                                } catch (e: Exception) {
+                                    addError = e.message ?: "Could not save workout plan details."
+                                }
+                            }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD9C7F2))
                     ) {
@@ -251,6 +271,7 @@ fun TempMainScreen() {
                 ExtendedFloatingActionButton(
                     onClick = {
                         planName = "My Workout Plan"
+                        planDescription = ""
                         templateId = null
                         searchText = ""
                         exerciseFilters = emptyMap()
@@ -271,6 +292,9 @@ fun TempMainScreen() {
                 modifier = Modifier.fillMaxSize().padding(padding),
                 planName = planName,
                 onPlanNameChange = { planName = it },
+                planDescription = planDescription,
+                onPlanDescriptionChange = { planDescription = it },
+                addingToExistingPlan = templateId != null,
                 searchText = searchText,
                 onSearchChange = { searchText = it },
                 filters = exerciseFilters,
@@ -314,7 +338,7 @@ fun TempMainScreen() {
                                 val token = tokenManager.getAccessToken()
                                     ?: throw IllegalStateException("Please log in to add exercises.")
                                 val planId = templateId ?: withContext(Dispatchers.IO) {
-                                    createWorkoutPlan(token, planName.trim())
+                                    createWorkoutPlan(token, planName.trim(), planDescription.trim())
                                 }.also { templateId = it }
                                 val addedDetail = withContext(Dispatchers.IO) {
                                     addExerciseToPlan(planId, exercise, draftSettings[exercise.id] ?: ExerciseSettings(), token)
@@ -340,6 +364,18 @@ fun TempMainScreen() {
                 canEdit = openedPlan?.creatorId == tokenManager.getUser()?.id,
                 onBack = { openedPlan = null },
                 onRetry = { planDetailRetry++ },
+                onAddExercises = {
+                    templateId = openedPlan!!.id
+                    planName = openedPlan!!.name
+                    planDescription = openedPlan!!.description.orEmpty()
+                    addedDetails = planExercises.associateBy { it.exerciseId }
+                    addedExerciseIds = planExercises.map { it.exerciseId }.toSet()
+                    draftSettings = emptyMap()
+                    searchText = ""
+                    exerciseFilters = emptyMap()
+                    addError = null
+                    createPage = true
+                },
                 onUpdateExercise = { updated ->
                     scope.launch {
                         val previous = planExercises.firstOrNull { it.id == updated.id }
@@ -409,6 +445,7 @@ fun TempMainScreen() {
         } else {
             PlanListPage(
                 modifier = Modifier.fillMaxSize().padding(padding),
+                token = tokenManager.getAccessToken().orEmpty(),
                 tab = tab,
                 onTabSelected = { tab = it },
                 plans = plans,
@@ -433,6 +470,7 @@ fun TempMainScreen() {
 @Composable
 private fun PlanListPage(
     modifier: Modifier,
+    token: String,
     tab: PlanTab,
     onTabSelected: (PlanTab) -> Unit,
     plans: List<PlanRow>,
@@ -442,12 +480,16 @@ private fun PlanListPage(
     onPlanClick: (PlanRow) -> Unit
 ) {
     Column(modifier) {
-        Column(
-            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primaryContainer)
-                .padding(horizontal = 20.dp, vertical = 24.dp)
-        ) {
-            Text("Workout Plans", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Text("Find a plan that fits your training")
+        Box(Modifier.fillMaxWidth().height(224.dp)) {
+            ExerciseThumbnail(PLAN_HEADER_IMAGE_URL, Modifier.fillMaxSize(), cornerRadius = 0.dp)
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
+            Column(
+                Modifier.align(Alignment.BottomStart).padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("WORKOUT PLANS", color = Color.White.copy(alpha = 0.82f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text("Find your next goal", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            }
         }
         Row(Modifier.fillMaxWidth().background(Color.White)) {
             PlanTab.entries.forEach { item ->
@@ -493,18 +535,15 @@ private fun PlanListPage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Surface(
-                                Modifier.size(58.dp).clip(RoundedCornerShape(12.dp)),
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.FitnessCenter, contentDescription = null)
-                                }
-                            }
+                            PlanCoverThumbnail(plan.id, token)
                             Column(Modifier.weight(1f)) {
                                 Text(plan.name, fontWeight = FontWeight.SemiBold)
-                                Text(plan.count.toString() + " workouts")
-                                if (!plan.creator.isNullOrBlank()) Text("by " + plan.creator)
+                                Text(plan.count.toString() + " exercises", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                                if (!plan.description.isNullOrBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(plan.description, maxLines = 2, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                                }
+                                if (!plan.creator.isNullOrBlank()) Text("by " + plan.creator, fontSize = 12.sp)
                             }
                         }
                     }
@@ -524,6 +563,7 @@ private fun PlanDetailPage(
     canEdit: Boolean,
     onBack: () -> Unit,
     onRetry: () -> Unit,
+    onAddExercises: () -> Unit,
     onUpdateExercise: (PlanExerciseDetail) -> Unit,
     onShowExerciseInfo: (PlanExerciseDetail) -> Unit,
     onSavePlan: (PlanRow) -> Unit,
@@ -547,11 +587,23 @@ private fun PlanDetailPage(
                 Text(plan.creator ?: "Workout plan", fontSize = 12.sp)
             }
             if (canEdit) {
+                TextButton(onClick = onAddExercises) { Text("Add exercises") }
                 TextButton(onClick = { editing = true }) { Text("Edit") }
                 TextButton(onClick = { confirmingDelete = true }) { Text("Delete") }
             }
         }
-        if (!plan.description.isNullOrBlank()) Text(plan.description, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        if (!plan.description.isNullOrBlank()) {
+            Card(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text("ABOUT THIS PLAN", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(4.dp))
+                    Text(plan.description, fontSize = 14.sp, lineHeight = 20.sp)
+                }
+            }
+        }
         when {
             loading -> Box(Modifier.fillMaxSize().weight(1f), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             error != null -> Box(Modifier.fillMaxSize().weight(1f).padding(24.dp), contentAlignment = Alignment.Center) {
@@ -657,6 +709,9 @@ private fun WorkoutPlanCreatePage(
     modifier: Modifier,
     planName: String,
     onPlanNameChange: (String) -> Unit,
+    planDescription: String,
+    onPlanDescriptionChange: (String) -> Unit,
+    addingToExistingPlan: Boolean,
     searchText: String,
     onSearchChange: (String) -> Unit,
     filters: Map<String, String>,
@@ -684,15 +739,28 @@ private fun WorkoutPlanCreatePage(
             IconButton(onClick = onBack) {
                 Icon(Icons.Default.ArrowBack, contentDescription = "Back")
             }
-            Text("Plan", fontSize = 20.sp, fontWeight = FontWeight.Medium)
+            Text(if (addingToExistingPlan) "Add exercises" else "Create workout", fontSize = 20.sp, fontWeight = FontWeight.Medium)
         }
-        OutlinedTextField(
-            value = planName,
-            onValueChange = onPlanNameChange,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-            label = { Text("Workout plan name") },
-            singleLine = true
-        )
+        if (!addingToExistingPlan) {
+            OutlinedTextField(
+                value = planName,
+                onValueChange = onPlanNameChange,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                label = { Text("Workout plan name") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp)
+            )
+            OutlinedTextField(
+                value = planDescription,
+                onValueChange = onPlanDescriptionChange,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                label = { Text("About this plan") },
+                placeholder = { Text("Describe your goal, focus, or who this plan is for") },
+                minLines = 2,
+                maxLines = 3,
+                shape = RoundedCornerShape(16.dp)
+            )
+        }
         OutlinedTextField(
             value = searchText,
             onValueChange = onSearchChange,
@@ -1022,7 +1090,11 @@ private fun ExerciseInfoDialog(
 }
 
 @Composable
-private fun ExerciseThumbnail(path: String?, modifier: Modifier = Modifier.size(66.dp)) {
+private fun ExerciseThumbnail(
+    path: String?,
+    modifier: Modifier = Modifier.size(66.dp),
+    cornerRadius: Dp = 10.dp
+) {
     val bitmap by produceState<Bitmap?>(null, path) {
         value = if (path.isNullOrBlank()) null else withContext(Dispatchers.IO) {
             try {
@@ -1040,12 +1112,12 @@ private fun ExerciseThumbnail(path: String?, modifier: Modifier = Modifier.size(
         Image(
             bitmap!!.asImageBitmap(),
             contentDescription = "Exercise image",
-            modifier = modifier.clip(RoundedCornerShape(10.dp)),
+            modifier = modifier.clip(RoundedCornerShape(cornerRadius)),
             contentScale = ContentScale.Crop
         )
     } else {
         Surface(
-            modifier.clip(RoundedCornerShape(10.dp)),
+            modifier.clip(RoundedCornerShape(cornerRadius)),
             color = MaterialTheme.colorScheme.secondaryContainer
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -1053,6 +1125,22 @@ private fun ExerciseThumbnail(path: String?, modifier: Modifier = Modifier.size(
             }
         }
     }
+}
+
+@Composable
+private fun PlanCoverThumbnail(planId: String, token: String) {
+    var imageUrl by remember(planId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(planId, token) {
+        imageUrl = withContext(Dispatchers.IO) {
+            runCatching {
+                val exercises = apiRequest("GET", "/api/workout-templates/$planId", token)
+                    .optJSONObject("data")?.optJSONArray("exercise")
+                exercises?.optJSONObject(0)?.optJSONArray("images")?.optString(0)
+                    ?.takeIf { it.isNotBlank() && it != "null" }
+            }.getOrNull()
+        }
+    }
+    ExerciseThumbnail(imageUrl, Modifier.size(58.dp), cornerRadius = 10.dp)
 }
 
 private fun String.toCategoryLabel(): String =
@@ -1141,13 +1229,13 @@ private fun searchExercises(search: String, filters: Map<String, String>, token:
         )
     }
 }
-private fun createWorkoutPlan(token: String, name: String): String {
+private fun createWorkoutPlan(token: String, name: String, description: String): String {
     if (name.isBlank()) throw IllegalStateException("Enter a workout plan name first.")
     val response = apiRequest(
         "POST",
         "/api/workout-templates",
         token,
-        JSONObject().put("name", name).put("description", "").put("visibility", "PUBLIC")
+        JSONObject().put("name", name).put("description", description).put("visibility", "PUBLIC")
     )
     return response.optJSONObject("data")?.optString("id")
         ?.takeIf { it.isNotBlank() && it != "null" }
