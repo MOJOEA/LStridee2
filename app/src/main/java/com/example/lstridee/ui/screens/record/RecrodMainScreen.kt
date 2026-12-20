@@ -1,9 +1,14 @@
 package com.example.lstridee.ui.screens.record
 
-import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -26,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.produceState
@@ -119,6 +125,14 @@ private data class WorkoutSession(
     val pausedDurationMillis: Long = 0L,
     val paused: Boolean = false
 )
+private data class WorkoutSummary(
+    val sets: Int,
+    val exercises: Int,
+    val totalWeight: Double,
+    val durationMillis: Long,
+    val appName: String,
+    val email: String
+)
 private data class AvailableExercise(val id: String, val name: String, val level: String, val imagePath: String?)
 
 @Composable
@@ -144,7 +158,8 @@ fun RecordMainScreen() {
     var exerciseInfo by remember { mutableStateOf<RecordExerciseInfo?>(null) }
     var exerciseInfoLoading by remember { mutableStateOf(false) }
     var exerciseInfoError by remember { mutableStateOf<String?>(null) }
-    var workoutSession by remember(context) { mutableStateOf(loadSavedWorkoutSession(context)) }
+    var workoutSession by remember { mutableStateOf<WorkoutSession?>(null) }
+    var workoutSummary by remember { mutableStateOf<WorkoutSummary?>(null) }
     var timerTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var confirmLeaveSession by remember { mutableStateOf(false) }
     var addExerciseDialog by remember { mutableStateOf(false) }
@@ -158,15 +173,8 @@ fun RecordMainScreen() {
     var startingWorkout by remember { mutableStateOf(false) }
 
     BackHandler(enabled = workoutSession != null) { confirmLeaveSession = true }
+    BackHandler(enabled = workoutSummary != null) { workoutSummary = null; selectedPlanId = null }
 
-    LaunchedEffect(workoutSession, timerTick) {
-        if (workoutSession == null) {
-            context.getSharedPreferences(WORKOUT_SESSION_PREFS, Context.MODE_PRIVATE)
-                .edit().remove(WORKOUT_SESSION_KEY).apply()
-        } else {
-            saveWorkoutSession(context, workoutSession!!)
-        }
-    }
     LaunchedEffect(workoutSession?.paused, workoutSession?.startedAtMillis) {
         while (workoutSession != null) {
             delay(1000)
@@ -225,7 +233,8 @@ fun RecordMainScreen() {
     Scaffold(
         bottomBar = {
             val session = workoutSession
-            if (session == null) AppBottomBar(currentDestination = currentDestination)
+            if (workoutSummary != null) Unit
+            else if (session == null) AppBottomBar(currentDestination = currentDestination)
             else WorkoutSessionControls(
                 paused = session.paused,
                 saving = startingWorkout,
@@ -239,14 +248,20 @@ fun RecordMainScreen() {
                     )
                 },
                 onSave = {
+                    val summary = createWorkoutSummary(
+                        session,
+                        System.currentTimeMillis(),
+                        context.getString(com.example.lstridee.R.string.app_name),
+                        tokenManager.getUser()?.email.orEmpty()
+                    )
                     scope.launch {
                         startingWorkout = true
                         try {
                             val token = tokenManager.getAccessToken() ?: throw IllegalStateException("Please log in to save workout history.")
                             withContext(Dispatchers.IO) { saveWorkoutHistory(session, token) }
                             workoutSession = null
+                            workoutSummary = summary
                             confirmLeaveSession = false
-                            snackbarHostState.showSnackbar("Workout history saved.")
                         } catch (e: Exception) {
                             snackbarHostState.showSnackbar(e.message ?: "Could not save workout history.")
                         } finally {
@@ -259,7 +274,7 @@ fun RecordMainScreen() {
         },
         floatingActionButton = {
             val selected = plans.firstOrNull { it.id == selectedPlanId }
-            if (workoutSession == null && detailPlan == null && selected != null) {
+            if (workoutSession == null && workoutSummary == null && detailPlan == null && selected != null) {
                 ExtendedFloatingActionButton(
                     onClick = {
                         scope.launch {
@@ -307,7 +322,13 @@ fun RecordMainScreen() {
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background
     ) { innerPadding ->
-        if (workoutSession != null) {
+        if (workoutSummary != null) {
+            WorkoutSummaryPage(
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
+                summary = workoutSummary!!,
+                onFinish = { workoutSummary = null; selectedPlanId = null }
+            )
+        } else if (workoutSession != null) {
             WorkoutSessionPage(
                 modifier = Modifier.fillMaxSize().padding(innerPadding),
                 session = workoutSession!!,
@@ -610,6 +631,98 @@ private fun WorkoutSessionControls(
             Text("Exit")
         }
     }
+}
+
+@Composable
+private fun WorkoutSummaryPage(modifier: Modifier, summary: WorkoutSummary, onFinish: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val image = remember(summary) { renderWorkoutSummary(summary) }
+    val download = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { image.compress(Bitmap.CompressFormat.PNG, 100, it) } == true
+                    }.getOrDefault(false)
+                }
+                Toast.makeText(context, if (saved) "Image downloaded" else "Could not download image", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    Column(modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text("Good job!", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text("Workout completed", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Image(
+                image.asImageBitmap(),
+                contentDescription = "Workout summary image",
+                modifier = Modifier.fillMaxWidth().aspectRatio(1080f / 1050f).clip(RoundedCornerShape(20.dp)),
+                contentScale = ContentScale.Fit
+            )
+            OutlinedButton(onClick = { download.launch("LStridee-workout-${System.currentTimeMillis()}.png") }) {
+                Icon(Icons.Default.Download, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Download image")
+            }
+        }
+        Button(onClick = onFinish, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF2458))) {
+            Text("Finish", color = Color.White)
+        }
+    }
+}
+
+private fun createWorkoutSummary(session: WorkoutSession, now: Long, appName: String, email: String): WorkoutSummary {
+    val completed = session.exercises.map { exercise ->
+        exercise to exercise.sets.filter { it.completed && it.reps > 0 }
+    }.filter { it.second.isNotEmpty() }
+    return WorkoutSummary(
+        sets = completed.sumOf { it.second.size },
+        exercises = completed.map { it.first.exerciseId }.distinct().size,
+        totalWeight = completed.flatMap { it.second }.sumOf { it.weight.coerceAtLeast(0.0) * it.reps },
+        durationMillis = sessionElapsedMillis(session, now),
+        appName = appName,
+        email = email
+    )
+}
+
+private fun renderWorkoutSummary(summary: WorkoutSummary): Bitmap {
+    val bitmap = Bitmap.createBitmap(1080, 1050, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    canvas.drawColor(android.graphics.Color.rgb(246, 241, 250))
+    paint.color = android.graphics.Color.WHITE
+    canvas.drawRoundRect(24f, 24f, 1056f, 1026f, 64f, 64f, paint)
+    paint.color = android.graphics.Color.rgb(232, 220, 248)
+    canvas.drawRoundRect(64f, 68f, 1016f, 770f, 46f, 46f, paint)
+
+    fun label(value: String, x: Float, y: Float, size: Float, bold: Boolean = false, align: Paint.Align = Paint.Align.CENTER, maxWidth: Float = 900f) {
+        paint.color = android.graphics.Color.rgb(40, 34, 48)
+        paint.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        paint.textAlign = align
+        paint.textSize = size
+        while (paint.measureText(value) > maxWidth && paint.textSize > 16f) paint.textSize -= 2f
+        canvas.drawText(value, x, y, paint)
+    }
+    label("Workout summary", 540f, 155f, 44f, true)
+    label("Time", 540f, 260f, 34f)
+    label(formatWorkoutTime(summary.durationMillis), 540f, 410f, 110f, true)
+    val weight = if (summary.totalWeight % 1.0 == 0.0) summary.totalWeight.toInt().toString() else summary.totalWeight.toString()
+    listOf(
+        Triple(220f, "Sets", summary.sets.toString()),
+        Triple(540f, "Exercises", summary.exercises.toString()),
+        Triple(860f, "Total weight", "$weight kg")
+    ).forEach { (x, title, value) ->
+        label(title, x, 565f, 30f, maxWidth = 280f)
+        label(value, x, 635f, 46f, true, maxWidth = 280f)
+    }
+    label(summary.appName, 76f, 925f, 56f, true, Paint.Align.LEFT, 300f)
+    label(summary.email, 1004f, 925f, 32f, align = Paint.Align.RIGHT, maxWidth = 610f)
+    return bitmap
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1015,72 +1128,6 @@ private fun formatWorkoutTime(millis: Long): String {
     val seconds = totalSeconds % 60
     return "%02d:%02d:%02d".format(hours, minutes, seconds)
 }
-
-private const val WORKOUT_SESSION_PREFS = "record_workout_session"
-private const val WORKOUT_SESSION_KEY = "active_session"
-
-private fun saveWorkoutSession(context: Context, session: WorkoutSession) {
-    val exercises = JSONArray()
-    session.exercises.forEach { exercise ->
-        val sets = JSONArray()
-        exercise.sets.forEach { set ->
-            sets.put(JSONObject().put("reps", set.reps).put("weight", set.weight).put("completed", set.completed))
-        }
-        exercises.put(
-            JSONObject()
-                .put("id", exercise.id)
-                .put("exerciseId", exercise.exerciseId)
-                .put("name", exercise.name)
-                .put("equipment", exercise.equipment)
-                .put("description", exercise.description)
-                .put("level", exercise.level)
-                .put("imagePath", exercise.imagePath)
-                .put("sets", sets)
-        )
-    }
-    val value = JSONObject()
-        .put("planId", session.planId)
-        .put("planName", session.planName)
-        .put("exercises", exercises)
-        .put("startedAtMillis", session.startedAtMillis)
-        .put("pausedDurationMillis", session.pausedDurationMillis)
-        .put("paused", session.paused)
-    context.getSharedPreferences(WORKOUT_SESSION_PREFS, Context.MODE_PRIVATE)
-        .edit().putString(WORKOUT_SESSION_KEY, value.toString()).apply()
-}
-
-private fun loadSavedWorkoutSession(context: Context): WorkoutSession? = runCatching {
-    val raw = context.getSharedPreferences(WORKOUT_SESSION_PREFS, Context.MODE_PRIVATE)
-        .getString(WORKOUT_SESSION_KEY, null) ?: return@runCatching null
-    val json = JSONObject(raw)
-    val exerciseArray = json.optJSONArray("exercises") ?: JSONArray()
-    val exercises = List(exerciseArray.length()) { index ->
-        val item = exerciseArray.getJSONObject(index)
-        val setArray = item.optJSONArray("sets") ?: JSONArray()
-        val sets = List(setArray.length()) { setIndex ->
-            val set = setArray.getJSONObject(setIndex)
-            SessionSet(set.optInt("reps"), set.optDouble("weight"), set.optBoolean("completed"))
-        }
-        SessionExercise(
-            id = item.optString("id"),
-            exerciseId = item.optString("exerciseId"),
-            name = item.optString("name"),
-            equipment = item.optString("equipment"),
-            description = item.optString("description"),
-            level = item.optString("level"),
-            imagePath = item.optString("imagePath").takeUnless { it.isBlank() || it == "null" },
-            sets = sets
-        )
-    }
-    WorkoutSession(
-        planId = json.optString("planId"),
-        planName = json.optString("planName"),
-        exercises = exercises,
-        startedAtMillis = json.optLong("startedAtMillis"),
-        pausedDurationMillis = json.optLong("pausedDurationMillis"),
-        paused = json.optBoolean("paused")
-    )
-}.getOrNull()
 
 private fun saveWorkoutHistory(session: WorkoutSession, token: String) {
     val activities = JSONArray()
